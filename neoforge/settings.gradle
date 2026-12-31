@@ -1,0 +1,24 @@
+pluginManagement {
+    repositories {
+        maven {
+            name = "NeoForged"
+            url = "https://maven.neoforged.net/releases"
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = "MixDogsPlus-NeoForge"
+
+def targets = file('targets.properties').readLines().findAll { it.contains('=') }.collect { it.split('=')[0].trim() }
+def onlyTarget = gradle.startParameter.projectProperties['onlyTarget']
+if (onlyTarget && !targets.contains(onlyTarget)) {
+    throw new GradleException("Unknown NeoForge target: ${onlyTarget}")
+}
+
+(onlyTarget ? [onlyTarget] : targets).each { target ->
+    include target
+    project(":${target}").projectDir = file("versions/${target}")
+    project(":${target}").projectDir.mkdirs()
+}

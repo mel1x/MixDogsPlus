@@ -1,0 +1,93 @@
+plugins {
+    id "base"
+    id "net.neoforged.moddev" version "${mdg_version}" apply false
+}
+
+def versions = new Properties()
+file('targets.properties').withInputStream { versions.load(it) }
+
+subprojects {
+    if (project.hasProperty('buildVerify')) {
+        layout.buildDirectory.set(layout.projectDirectory.dir('build/verification'))
+    }
+    def mc = project.name
+    def loader = versions.getProperty(mc)
+    def target = [
+        java: mc.startsWith('26.') ? 25 : mc == '1.20.1' ? 17 : 21,
+        minecraft: mc, minecraftDep: "[${mc}]", releaseName: mc,
+        neoforge: loader, neoDep: "[${loader.tokenize('.').take(2).join('.')},)", loaderRange: "[4,)"
+    ]
+    ext.mixMcVersion = mc
+    ext.mixIsFabric = false
+
+    apply plugin: 'net.neoforged.moddev'
+
+    version = rootProject.mod_version
+    group = rootProject.maven_group
+
+    base {
+        archivesName = "${rootProject.archives_base_name}-${target.releaseName}"
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = target.java
+    }
+
+    neoForge {
+        enable {
+            version = target.neoforge
+            disableRecompilation = true
+        }
+        mods {
+            mixdogsplus {
+                sourceSet sourceSets.main
+            }
+        }
+        runs {
+            client {
+                client()
+                gameDirectory = project.file('run')
+                systemProperty 'forge.logging.console.level', 'info'
+                if (project.hasProperty('quickPlayWorld')) {
+                    programArguments.addAll('--quickPlaySingleplayer', project.property('quickPlayWorld').toString())
+                }
+            }
+        }
+    }
+
+    apply from: rootProject.file('../ports/mc-sources.gradle')
+
+    if (project.hasProperty('buildVerify')) {
+        apply from: rootProject.file('../ports/verify.gradle')
+    }
+
+    processResources {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        inputs.property "version", project.version
+        inputs.property "minecraft_dep", target.minecraftDep
+        inputs.property "neo_dep", target.neoDep
+        inputs.property "loader_range", target.loaderRange
+
+        filesMatching("META-INF/neoforge.mods.toml") {
+            if (project.name.startsWith("26.")) filter { line -> line.replace("logoFile=", "iconFile=") }
+            expand "version": project.version,
+                    "minecraft_dep": target.minecraftDep,
+                    "neo_dep": target.neoDep,
+                    "loader_range": target.loaderRange
+        }
+    }
+}
+
+tasks.register('buildAll', Sync) {
+    if (project.hasProperty('buildVerify')) {
+        throw new GradleException('Use assemble -PbuildVerify=true for test mods')
+    }
+    dependsOn subprojects.collect { it.tasks.named('build') }
+    from subprojects.collect { it.tasks.named('jar').get().archiveFile }
+    into layout.buildDirectory.dir('libs')
+}
+
+tasks.named('clean') {
+    dependsOn subprojects.collect { "${it.path}:clean" }
+}

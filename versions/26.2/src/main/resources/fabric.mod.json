@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "mixdogsplus",
+  "version": "${version}",
+  "name": "MixDogsPlus",
+  "description": "Client-side dog breeds and animations.",
+  "icon": "assets/mixdogsplus/icon.png",
+  "environment": "client",
+  "mixins": ["mixdogsplus.mixins.json"],
+  "depends": {
+    "fabric-api": "*",
+    "minecraft": "26.2",
+    "java": ">=25",
+    "fabricloader": ">=${loader}"
+  }
+}

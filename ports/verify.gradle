@@ -1,0 +1,188 @@
+import org.apache.tools.ant.filters.ReplaceTokens
+
+def repoRoot = rootProject.name.endsWith('-Forge') || rootProject.name.endsWith('-NeoForge')
+    ? rootProject.projectDir.parentFile
+    : rootProject.projectDir
+
+def mc = project.ext.has('mixMcVersion') ? project.ext.mixMcVersion.toString() : project.name
+def loader = rootProject.name.endsWith('-Forge') ? 'forge' : rootProject.name.endsWith('-NeoForge') ? 'neoforge' : 'fabric'
+def is120 = mc == '1.20.1'
+def is1211 = mc == '1.21.1'
+def is1212to1214 = mc in ['1.21.2', '1.21.3', '1.21.4']
+def is1215to1218 = mc in ['1.21.5', '1.21.6', '1.21.7', '1.21.8']
+def is1219to12110 = mc in ['1.21.9', '1.21.10']
+def is12111 = mc == '1.21.11'
+def isModern = mc.startsWith('26.')
+def is262plus = mc in ['26.2', '26.3', '26.4', '26.4.1']
+
+def newWolfPkg = !(is120 || is1211 || is1212to1214)
+def newSnbt = !(is120 || is1211 || is1212to1214)
+def hasScaleShot = (mc in ['1.21.6', '1.21.7', '1.21.8', '1.21.9', '1.21.10', '1.21.11']) || isModern
+def useDifficultySettings = isModern
+def useNewGameRules = is12111 || isModern
+def useWorldOpenScreenArg = !is120
+def useInteractHitResult = isModern
+
+def gameRulesImport = useNewGameRules
+    ? 'import net.minecraft.world.level.gamerules.GameRules;'
+    : 'import net.minecraft.world.level.GameRules;'
+def extraImports = gameRulesImport + "\nimport net.minecraft.world.flag.FeatureFlags;"
+
+def gameRulesExpr = (is120 || is1211)
+    ? 'new GameRules()'
+    : 'new GameRules(FeatureFlags.DEFAULT_FLAGS)'
+
+def levelSettingsExpr = useDifficultySettings
+    ? 'new LevelSettings("DogsVerify", GameType.CREATIVE, new LevelSettings.DifficultySettings(Difficulty.PEACEFUL, false, false), true, WorldDataConfiguration.DEFAULT)'
+    : "new LevelSettings(\"DogsVerify\", GameType.CREATIVE, false, Difficulty.PEACEFUL, true, ${gameRulesExpr}, WorldDataConfiguration.DEFAULT)"
+
+def dimsExpr = (is120 || is1211)
+    ? 'ra -> ra.registryOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT).createWorldDimensions()'
+    : is262plus
+        ? 'WorldPresets::createTestWorldDimensions'
+        : 'WorldPresets::createFlatWorldDimensions'
+
+def launchWorld = useWorldOpenScreenArg
+    ? "mc.createWorldOpenFlows().createFreshLevel(\"DogsVerify\", ${levelSettingsExpr}, new WorldOptions(0L, false, false), ${dimsExpr}, null);"
+    : "mc.createWorldOpenFlows().createFreshLevel(\"DogsVerify\", ${levelSettingsExpr}, new WorldOptions(0L, false, false), ${dimsExpr});"
+
+def vtokens = [
+    WOLF_IMPORT  : newWolfPkg ? 'net.minecraft.world.entity.animal.wolf.Wolf' : 'net.minecraft.world.entity.animal.Wolf',
+    EXTRA_IMPORTS: extraImports,
+    ASSERT_ARMOR : is120 ? '' : 'if (!w.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.BODY).is(Items.WOLF_ARMOR)) throw new AssertionError("Missing wolf armor");',
+    ASSERT_CLEAR : is120 ? '' : 'if (w.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.BODY).is(Items.WOLF_ARMOR)) throw new AssertionError("Wolf armor still equipped");',
+    HAS_ARMOR    : is120 ? 'false' : 'true',
+    NEW_SNBT     : newSnbt ? 'true' : 'false',
+    IS_1201      : is120 ? 'true' : 'false',
+    SCREEN_EXPR  : is262plus ? 'mc.gui.screen()' : 'mc.screen',
+    HIDE_HUD     : is262plus ? 'if (!mc.gui.hud.isHidden()) mc.gui.hud.toggle();' : 'mc.options.hideGui = true;',
+    SHOT_CALL    : is262plus
+        ? 'Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, msg -> {});'
+        : hasScaleShot
+            ? 'Screenshot.grab(mc.gameDirectory, file, mc.getMainRenderTarget(), 1, msg -> {});'
+            : 'Screenshot.grab(mc.gameDirectory, file, mc.getMainRenderTarget(), msg -> {});',
+    INTERACT_CALL: useInteractHitResult
+        ? 'mc.gameMode.interact(mc.player, w, new EntityHitResult(w), InteractionHand.MAIN_HAND);'
+        : 'mc.gameMode.interact(mc.player, w, InteractionHand.MAIN_HAND);',
+    LAUNCH_WORLD : launchWorld,
+    WALK_UPDATE  : (is120 || is1211)
+        ? 'w.walkAnimation.update((float) Math.min(0.85, speed * 5.8), 1.0f);'
+        : 'w.walkAnimation.update((float) Math.min(0.85, speed * 5.8), 1.0f, 1.0f);',
+]
+
+def vtokensStr = vtokens.collectEntries { k, v -> [(k.toString()): v.toString()] }
+
+def vGenJava = layout.buildDirectory.dir('generated/verify/java')
+def vGenRes = layout.buildDirectory.dir('generated/verify/resources')
+
+def syncVerifyJava = tasks.register('prepareVerifySources', Sync) {
+    inputs.properties(vtokensStr)
+    inputs.property('loader', loader)
+    from(new File(repoRoot, 'src/verify/java'))
+    filteringCharset = 'UTF-8'
+    filter(ReplaceTokens, tokens: vtokensStr)
+    into vGenJava
+}
+
+def genVerifyRes = tasks.register('generateVerifyResources') {
+    inputs.property('mc', mc)
+    inputs.property('loader', loader)
+    outputs.dir(vGenRes)
+    doLast {
+        def out = vGenRes.get().asFile
+        if (out.exists()) out.deleteDir()
+        out.mkdirs()
+        def refmapPart = (loader == 'forge' && is120) ? '"refmap":"verify.refmap.json",' : ''
+        new File(out, 'verify.mixins.json').setText(
+            "{\"required\":true,${refmapPart}\"minVersion\":\"0.8\",\"package\":\"mix.dogs.verify.mixin\",\"compatibilityLevel\":\"JAVA_17\",\"client\":[\"VerifyTickMixin\"],\"injectors\":{\"defaultRequire\":1}}\n",
+            'UTF-8'
+        )
+        if (loader == 'fabric') {
+            new File(out, 'fabric.mod.json').setText(
+                "{\"schemaVersion\":1,\"id\":\"mixdogsplus_verify\",\"version\":\"0.1.0\",\"name\":\"MixDogsPlusVerify\",\"environment\":\"client\",\"mixins\":[\"verify.mixins.json\"],\"depends\":{\"minecraft\":\"*\"}}\n",
+                'UTF-8'
+            )
+        } else if (loader == 'forge') {
+            def mi = new File(out, 'META-INF')
+            mi.mkdirs()
+            def depRange = is120 ? '[47,)' : '[1,)'
+            new File(mi, 'mods.toml').setText(
+                "modLoader=\"javafml\"\nloaderVersion=\"${depRange}\"\nlicense=\"MIT\"\n[[mods]]\nmodId=\"mixdogsplus_verify\"\nversion=\"0.1.0\"\ndisplayName=\"MixDogsPlusVerify\"\ndescription='''Test verifier'''\n",
+                'UTF-8'
+            )
+            new File(out, 'pack.mcmeta').setText(
+                "{\"pack\":{\"description\":\"verify\",\"pack_format\":15,\"supported_formats\":[15,150],\"min_format\":15,\"max_format\":150}}\n",
+                'UTF-8'
+            )
+            if (is120) {
+                new File(out, 'verify.refmap.json').setText(
+                    "{\"mappings\":{\"mix/dogs/verify/mixin/VerifyTickMixin\":{\"tick\":\"Lnet/minecraft/client/Minecraft;m_91398_()V\"}}}\n",
+                    'UTF-8'
+                )
+            }
+        } else {
+            def mi = new File(out, 'META-INF')
+            mi.mkdirs()
+            new File(mi, 'neoforge.mods.toml').setText(
+                "modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\nlicense=\"MIT\"\n[[mods]]\nmodId=\"mixdogsplus_verify\"\nversion=\"0.1.0\"\ndisplayName=\"MixDogsPlusVerify\"\ndescription='''Test verifier'''\n[[mixins]]\nconfig=\"verify.mixins.json\"\n",
+                'UTF-8'
+            )
+        }
+    }
+}
+
+sourceSets.main.java.setSrcDirs([vGenJava])
+if (loader == 'forge') {
+    def vMod = layout.buildDirectory.dir('generated/verify/forge-mod')
+    def mkMod = tasks.register('generateVerifyForgeMod') {
+        outputs.dir(vMod)
+        doLast {
+            def d = new File(vMod.get().asFile, 'mix/dogs/verify')
+            d.mkdirs()
+            new File(d, 'VerifyMod.java').setText('package mix.dogs.verify; @net.minecraftforge.fml.common.Mod("mixdogsplus_verify") public final class VerifyMod {}\n', 'UTF-8')
+        }
+    }
+    sourceSets.main.java.srcDir(vMod)
+    tasks.named('compileJava').configure { dependsOn mkMod }
+    jar.manifest.attributes('MixinConfigs': 'verify.mixins.json')
+} else if (loader == 'neoforge') {
+    def vMod = layout.buildDirectory.dir('generated/verify/neoforge-mod')
+    def mkMod = tasks.register('generateVerifyNeoForgeMod') {
+        outputs.dir(vMod)
+        doLast {
+            def d = new File(vMod.get().asFile, 'mix/dogs/verify')
+            d.mkdirs()
+            new File(d, 'VerifyMod.java').setText('package mix.dogs.verify; @net.neoforged.fml.common.Mod(value="mixdogsplus_verify", dist=net.neoforged.api.distmarker.Dist.CLIENT) public final class VerifyMod {}\n', 'UTF-8')
+        }
+    }
+    sourceSets.main.java.srcDir(vMod)
+    tasks.named('compileJava').configure { dependsOn mkMod }
+}
+
+sourceSets.main.resources.setSrcDirs([vGenRes])
+tasks.named('compileJava').configure { dependsOn syncVerifyJava }
+tasks.named('processResources').configure {
+    dependsOn genVerifyRes
+    if (loader == 'fabric') {
+        filesMatching('fabric.mod.json') {}
+    }
+}
+tasks.named('jar').configure {
+    if (loader != 'fabric' && !(loader == 'forge' && is120)) {
+        destinationDirectory = new File(repoRoot, project.hasProperty('captureOnly') ? 'build/capture-mods' : 'build/verify-mods')
+    }
+}
+if (loader == 'fabric') {
+    if (mc.startsWith('26.')) {
+        tasks.named('jar').configure {
+            destinationDirectory = new File(repoRoot, project.hasProperty('captureOnly') ? 'build/capture-mods' : 'build/verify-mods')
+        }
+    } else {
+        tasks.named('remapJar').configure {
+            destinationDirectory = new File(repoRoot, project.hasProperty('captureOnly') ? 'build/capture-mods' : 'build/verify-mods')
+        }
+    }
+}
+base {
+    archivesName = "verify-${loader}-${mc}"
+}

@@ -1,0 +1,13 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "mixdogsplus:font/nap.png",
+      "ascent": 10,
+      "height": 12,
+      "chars": [
+        "Z"
+      ]
+    }
+  ]
+}

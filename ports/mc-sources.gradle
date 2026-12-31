@@ -1,0 +1,152 @@
+import org.apache.tools.ant.filters.ReplaceTokens
+
+def repoRoot = rootProject.name.endsWith('-Forge') || rootProject.name.endsWith('-NeoForge')
+    ? rootProject.projectDir.parentFile
+    : rootProject.projectDir
+
+def mc = project.ext.has('mixMcVersion') ? project.ext.mixMcVersion.toString() : project.name
+def is120 = mc == '1.20.1'
+def is1211 = mc == '1.21.1'
+def isEntity = is120 || is1211
+def is1212to1214 = mc in ['1.21.2', '1.21.3', '1.21.4']
+def is1215to1218 = mc in ['1.21.5', '1.21.6', '1.21.7', '1.21.8']
+def isLegacyRs = is1212to1214 || is1215to1218
+def is1219to12110 = mc in ['1.21.9', '1.21.10']
+def is12111 = mc == '1.21.11'
+def isModern = mc.startsWith('26.')
+def is261to262 = mc in ['26.1', '26.1.1', '26.1.2', '26.2']
+def is263plus = mc in ['26.3', '26.4', '26.4.1']
+
+def newWolfPkg = !(is120 || is1211 || is1212to1214)
+def newModelPkg = is12111 || isModern
+def useIdentifier = is12111 || isModern
+def submitRenderer = is1219to12110 || is12111 || isModern
+def adultArmorOnly = isModern
+def dummyParts = !isModern
+
+def tokens = [
+    WOLF_IMPORT         : newWolfPkg ? 'net.minecraft.world.entity.animal.wolf.Wolf' : 'net.minecraft.world.entity.animal.Wolf',
+    WOLF_DESC           : newWolfPkg ? 'Lnet/minecraft/world/entity/animal/wolf/Wolf;' : 'Lnet/minecraft/world/entity/animal/Wolf;',
+    WOLF_MODEL_IMPORT   : newModelPkg ? 'net.minecraft.client.model.animal.wolf.WolfModel' : 'net.minecraft.client.model.WolfModel',
+    WOLF_MODEL_DESC     : newModelPkg ? 'Lnet/minecraft/client/model/animal/wolf/WolfModel;' : 'Lnet/minecraft/client/model/WolfModel;',
+    RES_CLASS           : useIdentifier ? 'Identifier' : 'ResourceLocation',
+    MAKE_RES            : is120 ? 'new ResourceLocation' : (useIdentifier ? 'Identifier.fromNamespaceAndPath' : 'ResourceLocation.fromNamespaceAndPath'),
+    DUMMY_PARTS         : dummyParts ? 'true' : 'false',
+    CAMERA_STATE_IMPORT : isModern ? 'net.minecraft.client.renderer.state.level.CameraRenderState' : 'net.minecraft.client.renderer.state.CameraRenderState',
+    CAMERA_STATE_DESC   : isModern ? 'Lnet/minecraft/client/renderer/state/level/CameraRenderState;' : 'Lnet/minecraft/client/renderer/state/CameraRenderState;',
+    POSE_ROTATE         : is263plus ? 'rotate' : 'mulPose',
+    COLLAR_METHOD       : submitRenderer
+        ? 'submit(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/client/renderer/entity/state/WolfRenderState;FF)V'
+        : 'render(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;ILnet/minecraft/client/renderer/entity/state/WolfRenderState;FF)V',
+    COLLAR_TARGET       : isModern
+        ? 'Lnet/minecraft/client/renderer/rendertype/RenderTypes;entityCutout(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/client/renderer/rendertype/RenderType;'
+        : is12111
+            ? 'Lnet/minecraft/client/renderer/rendertype/RenderTypes;entityCutoutNoCull(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/client/renderer/rendertype/RenderType;'
+            : 'Lnet/minecraft/client/renderer/RenderType;entityCutoutNoCull(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/client/renderer/RenderType;',
+    ARMOR_METHOD        : submitRenderer ? 'submit' : 'render',
+    ARMOR_BUFFER_IMPORT : submitRenderer ? 'net.minecraft.client.renderer.SubmitNodeCollector' : 'net.minecraft.client.renderer.MultiBufferSource',
+    ARMOR_BUFFER_CLASS  : submitRenderer ? 'SubmitNodeCollector' : 'MultiBufferSource',
+    ARMOR_BUFFER_DESC   : submitRenderer ? 'Lnet/minecraft/client/renderer/SubmitNodeCollector;' : 'Lnet/minecraft/client/renderer/MultiBufferSource;',
+    LIGHT_COORDS_EXPR   : submitRenderer ? 'lightCoords' : '0',
+    SLEEP_X_SIGN        : is120 ? '-' : '',
+    SLEEP_TILT_SIGN     : is120 ? '' : '-',
+    SLEEP_SCALE_X_SIGN  : is120 ? '-' : '',
+]
+
+def srcDirs = [
+    new File(repoRoot, 'src/common/java'),
+    new File(repoRoot, 'src/shared-mc/java'),
+]
+if (isEntity) {
+    srcDirs << new File(repoRoot, 'src/entity/java')
+    srcDirs << new File(repoRoot, is120 ? 'src/entity-1.20.1/java' : 'src/entity-1.21.1/java')
+} else {
+    srcDirs << new File(repoRoot, 'src/renderstate/java')
+    srcDirs << new File(repoRoot, submitRenderer ? 'src/renderstate-submit/java' : 'src/renderstate-legacy/java')
+    srcDirs << new File(repoRoot, adultArmorOnly ? 'src/renderstate-armor-adult/java' : 'src/renderstate-armor-both/java')
+    srcDirs << new File(repoRoot, isModern ? 'src/compat-modern/java' : 'src/compat-1.21.2/java')
+}
+
+def mixinList = is120
+    ? ['InteractionMixin', 'WolfMixin', 'CollarMixin']
+    : is1211
+        ? ['ArmorMixin', 'InteractionMixin', 'WolfMixin', 'CollarMixin']
+        : ['ArmorMixin', 'InteractionMixin', 'WolfMixin', 'ModelMixin', 'CollarMixin']
+
+if (project.ext.mixIsFabric && project.name == '26.4' && project.hasProperty('testDogs')) {
+    mixinList = new ArrayList(mixinList) + ['WorldCheck']
+}
+
+if (rootProject.name.endsWith('-NeoForge') && mc in ['1.21.2', '1.21.3']) {
+    srcDirs << new File(repoRoot, 'src/neoforge-1.21.2-3/java')
+    mixinList = new ArrayList(mixinList) + ['WolfDyeMixin']
+}
+
+def genJava = layout.buildDirectory.dir('generated/sources/mixdogsplus/java')
+def genRes = layout.buildDirectory.dir('generated/sources/mixdogsplus/resources')
+
+def syncJava = tasks.register('prepareMixDogsSources', Sync) {
+    inputs.properties(tokens)
+    inputs.property('mc', mc)
+    srcDirs.each { d ->
+        from(d) {
+            if (is120) {
+                exclude '**/DogArmorRig.java'
+            }
+        }
+    }
+    if (project.ext.mixIsFabric && project.name == '26.4' && project.hasProperty('testDogs')) {
+        from(new File(repoRoot, 'src/world/java'))
+    }
+    filteringCharset = 'UTF-8'
+    filter(ReplaceTokens, tokens: tokens)
+    into genJava
+}
+
+def genMixinsJson = tasks.register('generateMixDogsMixinsJson') {
+    inputs.property('mixins', mixinList.join(','))
+    inputs.property('demo', project.hasProperty('demo'))
+    outputs.dir(genRes)
+    doLast {
+        def out = genRes.get().asFile
+        if (out.exists()) out.deleteDir()
+        out.mkdirs()
+        def quoted = mixinList.collect { "\"${it}\"" }.join(',')
+        new File(out, 'mixdogsplus.mixins.json').setText(
+            "{\"required\":true,\"minVersion\":\"0.8\",\"package\":\"mix.dogs.mixin\",\"compatibilityLevel\":\"JAVA_17\",\"client\":[${quoted}],\"injectors\":{\"defaultRequire\":1}}\n",
+            'UTF-8'
+        )
+    }
+}
+
+def javaInputDirs = [genJava]
+def isLoaderRoot = rootProject.name.endsWith('-Forge') || rootProject.name.endsWith('-NeoForge')
+if (isLoaderRoot && rootProject.file('src/main/java').exists()) {
+    javaInputDirs << rootProject.file('src/main/java')
+}
+if (project.file('src/main/java').exists()) {
+    javaInputDirs << project.file('src/main/java')
+}
+def resInputDirs = [
+    new File(repoRoot, 'src/main/resources'),
+    genRes,
+]
+if (isLoaderRoot && rootProject.file('src/main/resources').exists()) {
+    resInputDirs << rootProject.file('src/main/resources')
+}
+if (project.file('src/main/resources').exists()) {
+    resInputDirs << project.file('src/main/resources')
+}
+
+sourceSets.main.java.setSrcDirs(javaInputDirs)
+sourceSets.main.resources.setSrcDirs(resInputDirs)
+
+tasks.named('compileJava').configure {
+    dependsOn syncJava
+}
+tasks.named('processResources').configure {
+    dependsOn genMixinsJson
+    if (!project.ext.has('mixIsFabric') || !project.ext.mixIsFabric) {
+        exclude 'fabric.mod.json'
+    }
+}

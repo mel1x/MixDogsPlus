@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="${loader_range}"
+license="All Rights Reserved"
+
+[[mods]]
+modId="mixdogsplus"
+version="${version}"
+displayName="MixDogsPlus"
+description='''Client-side dog breeds and animations.'''
+logoFile="assets/mixdogsplus/icon.png"
+
+[[dependencies.mixdogsplus]]
+modId="forge"
+mandatory=true
+versionRange="${forge_dep}"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.mixdogsplus]]
+modId="minecraft"
+mandatory=true
+versionRange="${minecraft_dep}"
+ordering="NONE"
+side="CLIENT"

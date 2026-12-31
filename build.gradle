@@ -1,0 +1,169 @@
+plugins {
+    id 'base'
+    id 'fabric-loom' version "${loom_version}" apply false
+    id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
+}
+
+def minecraftTargets = [
+    '1.20.1': [
+        minecraft: '1.20.1', java: 17, loader: '0.16.14',
+        fabricApi: '0.92.9+1.20.1', releaseName: '1.20.1', legacy: true
+    ],
+    '1.21.1': [
+        minecraft: '1.21.1', java: 21, loader: '0.18.4',
+        fabricApi: '0.116.9+1.21.1', releaseName: '1.21.1', legacy: true
+    ],
+    '1.21.2': [
+        minecraft: '1.21.2', java: 21, loader: '0.18.4',
+        fabricApi: '0.106.1+1.21.2', releaseName: '1.21.2-1.21.4', legacy: true
+    ],
+    '1.21.5': [
+        minecraft: '1.21.5', java: 21, loader: '0.18.4',
+        fabricApi: '0.128.2+1.21.5', releaseName: '1.21.5', legacy: true
+    ],
+    '1.21.6': [
+        minecraft: '1.21.6', java: 21, loader: '0.18.4',
+        fabricApi: '0.128.2+1.21.6', releaseName: '1.21.6-1.21.8', legacy: true
+    ],
+    '1.21.9': [
+        minecraft: '1.21.9', java: 21, loader: '0.18.4',
+        fabricApi: '0.134.1+1.21.9', releaseName: '1.21.9-1.21.10', legacy: true
+    ],
+    '1.21.11': [
+        minecraft: '1.21.11', java: 21, loader: '0.18.4',
+        fabricApi: '0.141.4+1.21.11', releaseName: '1.21.11', legacy: true
+    ],
+    '26.1': [
+        minecraft: '26.1', java: 25, loader: '0.18.4',
+        fabricApi: '0.154.2+26.1.2', releaseName: '26.1-26.1.2', legacy: false
+    ],
+    '26.2': [
+        minecraft: '26.2', java: 25, loader: '0.19.3',
+        fabricApi: '0.154.2+26.2', releaseName: '26.2', legacy: false
+    ],
+    '26.3': [
+        minecraft: '26.3', java: 25, loader: '0.19.5',
+        fabricApi: '0.161.0+26.3', releaseName: '26.3', legacy: false
+    ],
+    '26.4': [
+        minecraft: '26.4', java: 25, loader: '0.20.1',
+        fabricApi: '0.169.2+26.4', releaseName: '26.4-26.4.1', legacy: false
+    ],
+]
+
+subprojects {
+    if (project.hasProperty('buildVerify')) {
+        layout.buildDirectory.set(layout.projectDirectory.dir('build/verification'))
+    }
+    def target = minecraftTargets[project.name]
+    if (target == null) {
+        throw new GradleException("Unknown Fabric target: ${project.path}")
+    }
+    ext.mixMcVersion = target.minecraft
+    ext.mixIsFabric = true
+
+    apply plugin: target.legacy ? 'fabric-loom' : 'net.fabricmc.fabric-loom'
+
+    version = rootProject.mod_version
+    group = rootProject.maven_group
+
+    base {
+        archivesName = "${rootProject.archives_base_name}-${target.releaseName}"
+    }
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(target.java)
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = target.java
+    }
+
+    dependencies {
+        minecraft "com.mojang:minecraft:${target.minecraft}"
+        if (target.legacy) {
+            mappings loom.officialMojangMappings()
+            modImplementation "net.fabricmc:fabric-loader:${target.loader}"
+            modImplementation "net.fabricmc.fabric-api:fabric-api:${target.fabricApi}"
+        } else {
+            implementation "net.fabricmc:fabric-loader:${target.loader}"
+            implementation "net.fabricmc.fabric-api:fabric-api:${target.fabricApi}"
+        }
+    }
+
+    apply from: rootProject.file('ports/mc-sources.gradle')
+
+    if (project.hasProperty('buildVerify')) {
+        apply from: rootProject.file('ports/verify.gradle')
+    }
+
+    processResources {
+        inputs.property 'version', project.version
+        inputs.property 'loader', target.loader
+        filesMatching('fabric.mod.json') {
+            expand version: project.version, loader: target.loader
+        }
+    }
+
+    if (project.name == '26.4' && project.hasProperty('demo')) {
+        tasks.named('prepareMixDogsSources').configure {
+            from(rootProject.file('src/demo/java'))
+        }
+        tasks.named('generateMixDogsMixinsJson').configure {
+            doLast {
+                def out = layout.buildDirectory.dir('generated/sources/mixdogsplus/resources').get().asFile
+                new File(out, 'demo.mixins.json').setText(
+                    '{"required":true,"minVersion":"0.8","package":"mix.dogs.demo","compatibilityLevel":"JAVA_17","client":["Studio","Capture"],"injectors":{"defaultRequire":1}}\n',
+                    'UTF-8'
+                )
+            }
+        }
+        processResources {
+            filesMatching('fabric.mod.json') {
+                filter { it.replace('"mixdogsplus.mixins.json"', '"mixdogsplus.mixins.json","demo.mixins.json"') }
+            }
+        }
+        loom.runs.client {
+            runDir = rootProject.file('run').absolutePath
+            programArgs '--width', '1280', '--height', '720'
+            if (project.hasProperty('audit')) vmArg '-Ddogs.audit=true'
+            if (project.hasProperty('rest')) vmArg '-Ddogs.rest=true'
+            if (project.hasProperty('gaits')) vmArg '-Ddogs.gaits=true'
+            vmArg "-Ddogs.frames=${project.property('demo')}"
+        }
+        tasks.named('jar').configure { enabled = false }
+    }
+
+    if (project.name == '26.4' && project.hasProperty('testDogs')) {
+        loom.runs.client {
+            programArgs '--width', '1280', '--height', '720', '--quickPlaySingleplayer', 'DogsTest'
+        }
+        tasks.named('jar').configure { enabled = false }
+    }
+
+    tasks.named('jar', Jar).configure {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
+
+tasks.register('buildAll', Sync) {
+    if (project.hasProperty('buildVerify')) {
+        throw new GradleException('Use assemble -PbuildVerify=true for test mods')
+    }
+    group = 'build'
+    description = 'Builds every supported Fabric Minecraft target and collects release JARs.'
+    def releaseJars = subprojects.collect {
+        def target = minecraftTargets[it.name]
+        it.tasks.named(target.legacy ? 'remapJar' : 'jar')
+    }
+    dependsOn subprojects.collect { it.tasks.named('build') }
+    from releaseJars
+    into layout.buildDirectory.dir('libs')
+}
+
+tasks.named('clean') {
+    dependsOn subprojects.collect { "${it.path}:clean" }
+}

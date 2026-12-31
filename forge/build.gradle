@@ -1,0 +1,170 @@
+plugins {
+    id "base"
+    id "net.minecraftforge.gradle" version "${fg_version}" apply false
+    id "net.minecraftforge.renamer" version "1.1.0" apply false
+}
+
+def versions = new Properties()
+file('targets.properties').withInputStream { versions.load(it) }
+
+subprojects {
+    if (project.hasProperty('buildVerify')) {
+        layout.buildDirectory.set(layout.projectDirectory.dir('build/verification'))
+    }
+    def mc = project.name
+    def loader = versions.getProperty(mc)
+    def target = [
+        java: mc.startsWith('26.') ? 25 : mc == '1.20.1' ? 17 : 21,
+        minecraft: mc, minecraftDep: "[${mc}]", releaseName: mc,
+        forge: "${mc}-${loader}", forgeDep: "[${loader.tokenize('.')[0]},)", loaderRange: "[${loader.tokenize('.')[0]},)"
+    ]
+    ext.mixMcVersion = mc
+    ext.mixIsFabric = false
+
+    apply plugin: 'java'
+    apply plugin: 'net.minecraftforge.gradle'
+    if (mc == '1.20.1') {
+        apply plugin: 'net.minecraftforge.renamer'
+    }
+
+    version = rootProject.mod_version
+    group = rootProject.maven_group
+
+    base {
+        archivesName = "${rootProject.archives_base_name}-${target.releaseName}"
+    }
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(target.java)
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = target.java
+    }
+
+    // Merge processed resources into classes dir so Forge FML scans a single mod root containing both @Mod classes and META-INF/mods.toml.
+    tasks.named('classes') {
+        doLast {
+            def resDir = sourceSets.main.output.resourcesDir
+            def clsDir = sourceSets.main.java.destinationDirectory.get().asFile
+            if (resDir != clsDir) {
+                copy {
+                    from resDir
+                    into clsDir
+                }
+                delete new File(resDir, 'META-INF/mods.toml')
+            }
+        }
+    }
+
+    repositories {
+        minecraft.mavenizer(it)
+        maven fg.forgeMaven
+        maven fg.minecraftLibsMaven
+        mavenCentral()
+    }
+
+    minecraft {
+        mappings channel: 'official', version: target.minecraft
+        runs {
+            client {
+                workingDir = project.file('run')
+                client = true
+                args '--mixin.config', 'mixdogsplus.mixins.json'
+                systemProperty 'forge.logging.console.level', 'info'
+                if (project.hasProperty('quickPlayWorld')) {
+                    args '--quickPlaySingleplayer', project.property('quickPlayWorld').toString()
+                }
+            }
+        }
+    }
+
+    dependencies {
+        implementation minecraft.dependency("net.minecraftforge:forge:${target.forge}")
+        compileOnly 'org.spongepowered:mixin:0.8.7'
+    }
+
+    apply from: rootProject.file('../ports/mc-sources.gradle')
+
+    if (project.hasProperty('buildVerify')) {
+        apply from: rootProject.file('../ports/verify.gradle')
+    }
+
+    if (!project.hasProperty('buildVerify')) {
+        jar.manifest.attributes('MixinConfigs': 'mixdogsplus.mixins.json')
+    }
+
+    if (mc == '1.20.1') {
+        if (!project.hasProperty('buildVerify')) {
+            // Only the production 1.20.1 jar uses SRG names. Keep development runs on Mojmap.
+            tasks.named('jar', Jar) {
+                filesMatching('mixdogsplus.mixins.json') {
+                    filter { line -> line.replace('"required":true,', '"required":true,"refmap":"mixdogsplus.refmap.json",') }
+                }
+            }
+        }
+        def mapFile = rootProject.file('.gradle/mavenizer/repo/net/minecraft/mappings_official/1.20.1-20230612.114412/mappings_official-1.20.1-20230612.114412-map2srg.tsrg.gz')
+        def jdk17Launcher = project.javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(17)
+        }
+        renamer.classes(tasks.named('jar')) {
+            map.from(mapFile)
+            libraries.from(sourceSets.main.compileClasspath)
+            javaLauncher.set(jdk17Launcher)
+            archiveClassifier = 'srg'
+            if (project.hasProperty('buildVerify')) {
+                output.set(new File(rootProject.projectDir.parentFile, "build/verify-mods/verify-forge-1.20.1-${project.version}.jar"))
+            }
+        }
+        tasks.named('assemble') {
+            dependsOn tasks.named('renameJar')
+        }
+    }
+
+    tasks.named('jar', Jar).configure {
+        if (!project.hasProperty('buildVerify')) {
+            // Stale resources from old combined Forge class directories.
+            exclude 'verify.mixins.json', 'verify.refmap.json'
+        }
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+
+    processResources {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        inputs.property "version", project.version
+        inputs.property "minecraft_dep", target.minecraftDep
+        inputs.property "forge_dep", target.forgeDep
+        inputs.property "loader_range", target.loaderRange
+
+        filesMatching("META-INF/mods.toml") {
+            expand "version": project.version,
+                    "minecraft_dep": target.minecraftDep,
+                    "forge_dep": target.forgeDep,
+                    "loader_range": target.loaderRange
+        }
+    }
+}
+
+tasks.register('buildAll', Sync) {
+    if (project.hasProperty('buildVerify')) {
+        throw new GradleException('Use assemble -PbuildVerify=true for test mods')
+    }
+    dependsOn subprojects.collect { it.tasks.named('build') }
+    subprojects.each { p ->
+        if (p.name == '1.20.1') {
+            from(p.tasks.named('renameJar').flatMap { it.output }) {
+                rename { "${rootProject.archives_base_name}-1.20.1-${rootProject.mod_version}.jar" }
+            }
+        } else {
+            from p.tasks.named('jar').get().archiveFile
+        }
+    }
+    into layout.buildDirectory.dir('libs')
+}
+
+tasks.named('clean') {
+    dependsOn subprojects.collect { "${it.path}:clean" }
+}

@@ -1,0 +1,22 @@
+package mix.dogs;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.core.particles.ItemParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.server.level.ParticleStatus;
+import @WOLF_IMPORT@;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+final class McCompat {
+    static boolean canAgeUp(Wolf wolf) { return wolf.isBaby(); }
+    static double entityScale(Wolf wolf) { return wolf.getScale(); }
+    static ItemParticleOption itemParticle(Item item) { return new ItemParticleOption(ParticleTypes.ITEM, new ItemStack(item)); }
+    static int particleLevel(Minecraft client) {
+        var s = client.options.particles().get();
+        return s == ParticleStatus.MINIMAL ? 0 : s == ParticleStatus.DECREASED ? 1 : 2;
+    }
+    static float initialY(ModelPart part) { return part.getInitialPose().y(); }
+    static float initialZ(ModelPart part) { return part.getInitialPose().z(); }
+}
