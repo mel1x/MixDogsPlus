@@ -1,7 +1,7 @@
 """Single machine-readable definition of the 56 MixDogsPlus port matrix rows."""
 from dataclasses import dataclass
 
-MOD_VERSION = "0.1.0"
+MOD_VERSION = "1.0.0"
 
 FABRIC_API_BY_MC = {
     "1.20.1":  "0.92.9+1.20.1",
